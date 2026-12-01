@@ -464,7 +464,7 @@
         el.classList.add('drop-active');
       });
       el.addEventListener('dragleave', event => {
-        if (!el.contains(event.relatedTarget)) el.classList.remove('drop-active');
+        if (!(event.relatedTarget instanceof Node) || !el.contains(event.relatedTarget)) el.classList.remove('drop-active');
       });
       el.addEventListener('drop', event => {
         event.preventDefault(); el.classList.remove('drop-active');
@@ -1087,12 +1087,27 @@
         const parsed = JSON.parse(params.get('filters'));
         if (Array.isArray(parsed)) {
           const chips = parsed.filter(x=>x && (FACET_MAP.has(x.key) || x.key==='any') &&
-            typeof x.value==='string' && x.value.length<250).slice(0,200);
+            typeof x.value==='string' && x.value.length<250).slice(0,10000);
           if (params.get('filterRows') === '1') {
             state.chips = chips.map(x=>({key:x.key,value:x.value,row:Number.isSafeInteger(x.row) && x.row>=0 && x.row<1000000 ? x.row : 0}));
           } else {
-            // Older URLs did not specify rows. Retain their original chips in the first row.
-            state.chips = chips.map(x=>({key:x.key,value:x.value,row:0}));
+            // Convert legacy grouped logic into OR-of-AND rows, with a bounded expansion.
+            const fields = new Map();
+            chips.forEach(x => { if (!fields.has(x.key)) fields.set(x.key,[]); fields.get(x.key).push(x); });
+            const groups = Array.from(fields.values());
+            const withinAnd = params.get('values') === 'and';
+            const acrossOr = params.get('logic') === 'or';
+            let rows = [];
+            if (acrossOr) rows = groups.flatMap(g => withinAnd ? [g] : g.map(x => [x]));
+            else if (withinAnd) rows = [chips];
+            else {
+              rows = [[]];
+              for (const group of groups) {
+                if (rows.length * group.length > 200) { rows = [chips]; break; }
+                rows = rows.flatMap(row => group.map(x => row.concat(x)));
+              }
+            }
+            state.chips = rows.flatMap((row,i) => row.map(x=>({key:x.key,value:x.value,row:i})));
           }
           state.activeRow = state.chips[0]?.row ?? 0;
           state.nextRow = Math.max(0,...state.chips.map(x=>x.row))+1;
