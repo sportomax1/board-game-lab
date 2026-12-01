@@ -38,7 +38,7 @@
   const CREDIT_PROPS = {publisher:'publishers', designer:'designers', artist:'artists'};
   const state = {
     username:'', items:[], metadata:new Map(), games:[], index:[],
-    chips:[], query:'', results:[], visible:PAGE_SIZE, selectedSuggestion:0,
+    chips:[], chipValueLogic:'or', chipFacetLogic:'and', query:'', results:[], visible:PAGE_SIZE, selectedSuggestion:0,
     loading:false, controller:null, runId:0, failedBatches:[],
     hasCollection:false, cacheAvailable:true, cacheAt:0, initialUrlApplied:false,
     activeFacet:'',
@@ -386,11 +386,17 @@
       if (!fields.has(chip.key)) fields.set(chip.key, []);
       fields.get(chip.key).push(normalize(chip.value));
     });
+    const fieldMatches = [];
     for (const [field, values] of fields) {
       const available = field === 'any' ? [game._search] : facetValues(game, field).map(normalize);
-      if (!values.some(v => available.some(x => field === 'any' ? x.includes(v) : x === v))) return false;
+      const checks = values.map(value =>
+        available.some(candidate => field === 'any' ? candidate.includes(value) : candidate === value)
+      );
+      fieldMatches.push(state.chipValueLogic === 'and' ? checks.every(Boolean) : checks.some(Boolean));
     }
-    return true;
+    return state.chipFacetLogic === 'or'
+      ? fieldMatches.some(Boolean)
+      : fieldMatches.every(Boolean);
   }
   function compareGames(a, b) {
     const sort = $('sort').value;
@@ -918,6 +924,8 @@
       const q = new URLSearchParams();
       if (state.username) q.set('username',state.username);
       if (state.chips.length) q.set('filters',JSON.stringify(state.chips));
+      if (state.chipValueLogic !== 'or') q.set('values',state.chipValueLogic);
+      if (state.chipFacetLogic !== 'and') q.set('logic',state.chipFacetLogic);
       const top1 = CREDIT_FIELDS.filter(key => state.creditScopes[key] === 'top1');
       if (top1.length) q.set('top1', top1.join(','));
       const only1 = CREDIT_FIELDS.filter(key => state.creditScopes[key] === 'only1');
@@ -939,7 +947,7 @@
     $('closeDetail').addEventListener('click',()=>$('details').close());
     $('details').addEventListener('click',event=>{ if (event.target === $('details')) $('details').close(); });
     $('clearBtn').addEventListener('click',()=>{
-      state.chips=[]; state.query=''; $('search').value=''; $('statusScope').value='all'; $('showExpansions').checked=true;
+      state.chips=[]; state.chipValueLogic='or'; state.chipFacetLogic='and'; $('valueLogic').value='or'; $('facetLogic').value='and'; state.query=''; $('search').value=''; $('statusScope').value='all'; $('showExpansions').checked=true;
       CREDIT_FIELDS.forEach(key => { state.creditScopes[key] = 'all'; });
       state.visible=PAGE_SIZE; rebuildFacets(); hideSuggestions(); render(); scheduleUrl();
     });
@@ -953,6 +961,8 @@
         else hideSuggestions();
       });
     });
+    $('valueLogic').addEventListener('change', event => { state.chipValueLogic = event.target.value === 'and' ? 'and' : 'or'; state.visible=PAGE_SIZE; render(); scheduleUrl(); });
+    $('facetLogic').addEventListener('change', event => { state.chipFacetLogic = event.target.value === 'or' ? 'or' : 'and'; state.visible=PAGE_SIZE; render(); scheduleUrl(); });
     $('exportBtn').addEventListener('click',exportCsv);
     $('moreBtn').addEventListener('click',loadNextPage);
     // Automatically append the next 60 cards when scrolling near the end.
@@ -999,6 +1009,10 @@
     const params = new URLSearchParams(location.search);
     const initialUsername = params.get('username');
     if (initialUsername) $('username').value = initialUsername.slice(0,80);
+    state.chipValueLogic = params.get('values') === 'and' ? 'and' : 'or';
+    state.chipFacetLogic = params.get('logic') === 'or' ? 'or' : 'and';
+    $('valueLogic').value = state.chipValueLogic;
+    $('facetLogic').value = state.chipFacetLogic;
     if (params.has('filters')) {
       try {
         const parsed = JSON.parse(params.get('filters'));
