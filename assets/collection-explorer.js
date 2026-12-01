@@ -38,7 +38,7 @@
   const CREDIT_PROPS = {publisher:'publishers', designer:'designers', artist:'artists'};
   const state = {
     username:'', items:[], metadata:new Map(), games:[], index:[],
-    chips:[], chipValueLogic:'or', chipFacetLogic:'and', query:'', results:[], visible:PAGE_SIZE, selectedSuggestion:0,
+    chips:[], activeRow:0, nextRow:1, query:'', results:[], visible:PAGE_SIZE, selectedSuggestion:0,
     loading:false, controller:null, runId:0, failedBatches:[],
     hasCollection:false, cacheAvailable:true, cacheAt:0, initialUrlApplied:false,
     activeFacet:'',
@@ -363,41 +363,59 @@
     state.index = Array.from(maps.values()).flatMap(m => Array.from(m.values()));
   }
   function chipKey(chip) { return chip.key + ':' + normalize(chip.value); }
+  function filterRows() {
+    const rows = new Map();
+    for (const chip of state.chips) {
+      if (!rows.has(chip.row)) rows.set(chip.row, []);
+      rows.get(chip.row).push(chip);
+    }
+    return rows;
+  }
+  function selectFilterRow(row) {
+    state.activeRow = row;
+    renderChips();
+    if (!$('suggestions').hidden) suggestions();
+  }
+  function updateFilterRows() {
+    state.visible = PAGE_SIZE;
+    render();
+    scheduleUrl();
+  }
   function addChip(key, value) {
-    const chip = {key:key, value:String(value)};
+    const chip = {key:key, value:String(value), row:state.activeRow};
     if (!FACET_MAP.has(key) && key !== 'any') return;
-    if (!state.chips.some(x => chipKey(x) === chipKey(chip))) state.chips.push(chip);
+    if (!state.chips.some(x => x.row === chip.row && chipKey(x) === chipKey(chip))) state.chips.push(chip);
     state.query = '';
     $('search').value = '';
-    state.visible = PAGE_SIZE;
     hideSuggestions();
-    render();
-    scheduleUrl();
+    updateFilterRows();
   }
-  function removeChip(index) {
+  function removeChip(chip) {
+    const index = state.chips.indexOf(chip);
+    if (index < 0) return;
     state.chips.splice(index, 1);
-    state.visible = PAGE_SIZE;
-    render();
-    scheduleUrl();
+    updateFilterRows();
   }
-  function matchesChips(game) {
-    const fields = new Map();
-    state.chips.forEach(chip => {
-      if (!fields.has(chip.key)) fields.set(chip.key, []);
-      fields.get(chip.key).push(normalize(chip.value));
-    });
-    const fieldMatches = [];
-    for (const [field, values] of fields) {
-      const available = field === 'any' ? [game._search] : facetValues(game, field).map(normalize);
-      const checks = values.map(value =>
-        available.some(candidate => field === 'any' ? candidate.includes(value) : candidate === value)
-      );
-      fieldMatches.push(state.chipValueLogic === 'and' ? checks.every(Boolean) : checks.some(Boolean));
+  function moveChip(chip, row) {
+    if (!state.chips.includes(chip)) return;
+    if (row === null) row = state.nextRow++;
+    if (chip.row === row) return;
+    if (state.chips.some(x => x !== chip && x.row === row && chipKey(x) === chipKey(chip))) {
+      state.chips.splice(state.chips.indexOf(chip), 1);
+    } else chip.row = row;
+    state.activeRow = row;
+    updateFilterRows();
+  }
+  function matchesChips(game, rows) {
+    if (!rows.size) return true;
+    for (const chips of rows.values()) {
+      if (chips.every(chip => {
+        const value = normalize(chip.value);
+        return chip.key === 'any' ? game._search.includes(value)
+          : facetValues(game, chip.key).some(candidate => normalize(candidate) === value);
+      })) return true;
     }
-    if (!fieldMatches.length) return true;
-    return state.chipFacetLogic === 'or'
-      ? fieldMatches.some(Boolean)
-      : fieldMatches.every(Boolean);
+    return false;
   }
   function compareGames(a, b) {
     const sort = $('sort').value;
@@ -414,42 +432,99 @@
   }
   function filteredGames() {
     const words = normalize(state.query).split(/\s+/).filter(Boolean);
+    const rows = filterRows();
     return state.games.filter(game => {
       if (!$('showExpansions').checked && game.subtype === 'boardgameexpansion') return false;
       if (!matchesCreditCountScopes(game)) return false;
       if ($('statusScope').value !== 'all' && !game.statuses[$('statusScope').value]) return false;
       if (words.some(word => !game._search.includes(word))) return false;
-      return matchesChips(game);
+      return matchesChips(game, rows);
     }).sort(compareGames);
   }
+  let draggedChip = null;
   function renderChips() {
     const host = $('chips'); host.replaceChildren();
-    state.chips.forEach((chip,index) => {
-      const wrap = node('span','chip');
-      wrap.append(node('span','chip-label', FACET_MAP.get(chip.key)?.label || 'Text'));
-      wrap.append(node('span','',chip.value));
-      const close = node('button','', '×');
-      close.type = 'button';
-      close.setAttribute('aria-label','Remove ' + chip.value + ' filter');
-      // Handle touch on pointerdown: iOS can cancel the synthesized click when
-      // the search field/keyboard or a nearby overlay changes during a tap.
-      let removed = false;
-      const dismiss = event => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (removed) return;
-        const currentIndex = state.chips.findIndex(item => chipKey(item) === chipKey(chip));
-        if (currentIndex === -1) return;
-        removed = true;
-        removeChip(currentIndex);
-      };
-      close.addEventListener('pointerdown', event => {
-        if (event.pointerType === 'touch' || event.pointerType === 'pen') dismiss(event);
-      });
-      close.addEventListener('click', dismiss);
-      wrap.append(close);
-      host.append(wrap);
+    const rows = filterRows();
+    if (!rows.has(state.activeRow)) rows.set(state.activeRow, []);
+    host.classList.add('logic-builder');
+    const toolbar = node('div','logic-toolbar');
+    toolbar.append(node('span','logic-hint','AND within each row · OR between rows'));
+    const add = node('button','facet-btn','+ OR row');
+    add.type = 'button';
+    add.addEventListener('click', () => {
+      selectFilterRow(state.nextRow++);
+      if (!$('search').disabled) $('search').focus();
     });
+    toolbar.append(add); host.append(toolbar);
+    const rowIds = Array.from(rows.keys());
+    const dropTarget = (el, row) => {
+      el.addEventListener('dragover', event => {
+        if (!draggedChip) return;
+        event.preventDefault(); event.dataTransfer.dropEffect = 'move';
+        el.classList.add('drop-active');
+      });
+      el.addEventListener('dragleave', event => {
+        if (!el.contains(event.relatedTarget)) el.classList.remove('drop-active');
+      });
+      el.addEventListener('drop', event => {
+        event.preventDefault(); el.classList.remove('drop-active');
+        const chip = draggedChip; draggedChip = null;
+        if (chip) moveChip(chip, row);
+      });
+    };
+    rowIds.forEach((row, rowIndex) => {
+      const chips = rows.get(row);
+      if (rowIndex) host.append(node('div','logic-or','OR'));
+      const line = node('div','logic-row' + (row === state.activeRow ? ' selected-row' : ''));
+      const choose = node('button','logic-row-select', 'Row ' + (rowIndex+1));
+      choose.type = 'button';
+      choose.setAttribute('aria-pressed', String(row === state.activeRow));
+      choose.title = 'Add subsequent filters to this row';
+      choose.addEventListener('click', () => selectFilterRow(row));
+      line.append(choose);
+      if (!chips.length) line.append(node('span','logic-hint','Select filters above to add here'));
+      chips.forEach((chip,index) => {
+        if (index) line.append(node('span','logic-and','AND'));
+        const wrap = node('span','chip');
+        wrap.draggable = true;
+        wrap.addEventListener('dragstart', event => {
+          draggedChip = chip; event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', chip.value);
+        });
+        wrap.addEventListener('dragend', () => {
+          draggedChip = null;
+          host.querySelectorAll('.drop-active').forEach(el => el.classList.remove('drop-active'));
+        });
+        wrap.append(node('span','chip-label', FACET_MAP.get(chip.key)?.label || 'Text'));
+        wrap.append(node('span','',chip.value));
+        const move = node('select','logic-move');
+        move.draggable = false;
+        move.setAttribute('aria-label','Move ' + chip.value + ' to another row');
+        move.title = 'Move filter to another row';
+        const prompt = node('option','','↕ Move'); prompt.value=''; move.append(prompt);
+        rowIds.forEach((target,i) => {
+          if (target === row) return;
+          const option = node('option','','Row ' + (i+1)); option.value=String(target); move.append(option);
+        });
+        const fresh = node('option','','New OR row'); fresh.value='new'; move.append(fresh);
+        move.addEventListener('change', () => {
+          if (move.value) moveChip(chip, move.value === 'new' ? null : Number(move.value));
+        });
+        const close = node('button','', '×');
+        close.type = 'button';
+        close.setAttribute('aria-label','Remove ' + chip.value + ' filter');
+        const dismiss = event => { event.preventDefault(); event.stopPropagation(); removeChip(chip); };
+        close.addEventListener('pointerdown', event => {
+          if (event.pointerType === 'touch' || event.pointerType === 'pen') dismiss(event);
+        });
+        close.addEventListener('click', dismiss);
+        wrap.append(move,close); line.append(wrap);
+      });
+      dropTarget(line,row);
+      host.append(line);
+    });
+    const newDrop = node('div','logic-new-drop','Drop here to create an OR row');
+    dropTarget(newDrop,null); host.append(newDrop);
     renderCreditScopes();
   }
   function makeImage(game, className) {
@@ -623,7 +698,7 @@
     const host = $('suggestions');
     host.replaceChildren();
     if ((!query && !state.activeFacet) || !state.hasCollection) { hideSuggestions(false); return; }
-    const selected = new Set(state.chips.map(chipKey));
+    const selected = new Set(state.chips.filter(chip => chip.row === state.activeRow).map(chipKey));
     let matches = state.index.filter(row =>
       (!state.activeFacet || row.key === state.activeFacet) &&
       (!query || row.normalized.includes(query) || normalize(row.label).includes(query)) &&
@@ -925,8 +1000,7 @@
       const q = new URLSearchParams();
       if (state.username) q.set('username',state.username);
       if (state.chips.length) q.set('filters',JSON.stringify(state.chips));
-      if (state.chipValueLogic !== 'or') q.set('values',state.chipValueLogic);
-      if (state.chipFacetLogic !== 'and') q.set('logic',state.chipFacetLogic);
+      if (state.chips.length) q.set('filterRows','1');
       const top1 = CREDIT_FIELDS.filter(key => state.creditScopes[key] === 'top1');
       if (top1.length) q.set('top1', top1.join(','));
       const only1 = CREDIT_FIELDS.filter(key => state.creditScopes[key] === 'only1');
@@ -948,7 +1022,7 @@
     $('closeDetail').addEventListener('click',()=>$('details').close());
     $('details').addEventListener('click',event=>{ if (event.target === $('details')) $('details').close(); });
     $('clearBtn').addEventListener('click',()=>{
-      state.chips=[]; state.chipValueLogic='or'; state.chipFacetLogic='and'; $('valueLogic').value='or'; $('facetLogic').value='and'; state.query=''; $('search').value=''; $('statusScope').value='all'; $('showExpansions').checked=true;
+      state.chips=[]; state.activeRow=0; state.nextRow=1; state.query=''; $('search').value=''; $('statusScope').value='all'; $('showExpansions').checked=true;
       CREDIT_FIELDS.forEach(key => { state.creditScopes[key] = 'all'; });
       state.visible=PAGE_SIZE; rebuildFacets(); hideSuggestions(); render(); scheduleUrl();
     });
@@ -962,8 +1036,6 @@
         else hideSuggestions();
       });
     });
-    $('valueLogic').addEventListener('change', event => { state.chipValueLogic = event.target.value === 'and' ? 'and' : 'or'; state.visible=PAGE_SIZE; render(); scheduleUrl(); });
-    $('facetLogic').addEventListener('change', event => { state.chipFacetLogic = event.target.value === 'or' ? 'or' : 'and'; state.visible=PAGE_SIZE; render(); scheduleUrl(); });
     $('exportBtn').addEventListener('click',exportCsv);
     $('moreBtn').addEventListener('click',loadNextPage);
     // Automatically append the next 60 cards when scrolling near the end.
@@ -1010,15 +1082,21 @@
     const params = new URLSearchParams(location.search);
     const initialUsername = params.get('username');
     if (initialUsername) $('username').value = initialUsername.slice(0,80);
-    state.chipValueLogic = params.get('values') === 'and' ? 'and' : 'or';
-    state.chipFacetLogic = params.get('logic') === 'or' ? 'or' : 'and';
-    $('valueLogic').value = state.chipValueLogic;
-    $('facetLogic').value = state.chipFacetLogic;
     if (params.has('filters')) {
       try {
         const parsed = JSON.parse(params.get('filters'));
-        if (Array.isArray(parsed)) state.chips=parsed.filter(x=>x && (FACET_MAP.has(x.key) || x.key==='any') &&
-          typeof x.value==='string' && x.value.length<250).slice(0,40);
+        if (Array.isArray(parsed)) {
+          const chips = parsed.filter(x=>x && (FACET_MAP.has(x.key) || x.key==='any') &&
+            typeof x.value==='string' && x.value.length<250).slice(0,200);
+          if (params.get('filterRows') === '1') {
+            state.chips = chips.map(x=>({key:x.key,value:x.value,row:Number.isSafeInteger(x.row) && x.row>=0 && x.row<1000000 ? x.row : 0}));
+          } else {
+            // Older URLs did not specify rows. Retain their original chips in the first row.
+            state.chips = chips.map(x=>({key:x.key,value:x.value,row:0}));
+          }
+          state.activeRow = state.chips[0]?.row ?? 0;
+          state.nextRow = Math.max(0,...state.chips.map(x=>x.row))+1;
+        }
       } catch (_) { /* Ignore malformed shared URL. */ }
     }
     const top1 = new Set((params.get('top1') || '').split(',').filter(Boolean));
