@@ -394,6 +394,7 @@
       );
       fieldMatches.push(state.chipValueLogic === 'and' ? checks.every(Boolean) : checks.some(Boolean));
     }
+    if (!fieldMatches.length) return true;
     return state.chipFacetLogic === 'or'
       ? fieldMatches.some(Boolean)
       : fieldMatches.every(Boolean);
