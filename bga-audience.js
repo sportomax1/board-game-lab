@@ -11,7 +11,7 @@ const metrics={
  time_spent_hr:"Time spent (hr)",premium_time_spent_hr:"Premium time spent (hr)"
 };
 const EXPECTED=["month","game_id","game","audience_share_pct","premium_audience_share_pct","played_realtime","played_turnbased","played_total","average_duration_min","time_spent_hr","premium_time_spent_hr","model","game_url"];
-const state={db:null,rows:[],view:"overview",from:"",to:"",search:"",metric:"played_total",gameSort:"plays",gamesVisible:75,detailGame:null,detailMonth:null,importStats:null,error:"",copied:false,matrixSort:"total",matrixOnlyMatches:false,matrixVisible:90,matrixCache:null,collectionUser:"sportomax",collectionGames:[],collectionIndex:new Map(),collectionDB:null,collectionBusy:false,collectionRequest:0,collectionStatus:""};
+const state={db:null,rows:[],view:"raw",from:"",to:"",search:"",metric:"played_total",gameSort:"plays",gamesVisible:75,detailGame:null,detailMonth:null,importStats:null,error:"",copied:false,matrixSort:"total",matrixOnlyMatches:false,matrixVisible:90,matrixCache:null,collectionUser:"sportomax",collectionGames:[],collectionIndex:new Map(),collectionDB:null,collectionBusy:false,collectionRequest:0,collectionStatus:""};
 const numericCols=EXPECTED.filter(c=>["game_id","game","month","model","game_url"].indexOf(c)<0);
 const isNumber=v=>typeof v==="number"&&Number.isFinite(v);
 const clean=v=>String(v??"").trim();
@@ -19,6 +19,8 @@ function n(v){
  if(isNumber(v))return v;
  const s=clean(v);
  if(s===""||s==="-"||s==="—"||s.toLowerCase()==="null")return null;
+ const unit=s.match(/^([\d,.]+)\s*([KM]?)\s*(?:hr|min)$/i);
+ if(unit)return Number(unit[1].replace(/,/g,""))*({K:1000,M:1000000}[unit[2].toUpperCase()]||1);
  const normalized=s.replace(/[\u00a0\u202f\s]/g,"").replace(/,/g,"").replace(/%$/,"");
  if(!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(normalized))return null;
  const x=Number(normalized);return Number.isFinite(x)?x:null;
@@ -98,7 +100,13 @@ function parseCsv(source) {
  if(quoted)throw Error("CSV ends with an unclosed quoted field.");
  record.push(cell);if(record.some(x=>x!==""))table.push(record);
  if(!table.length)throw Error("The CSV contains no rows.");
- const headers=table.shift().map(x=>clean(x).toLowerCase().replace(/^\uFEFF/,""));
+ const aliases={"name":"game","audience share":"audience_share_pct","premium audience share":"premium_audience_share_pct","real-time played":"played_realtime","turn-based played":"played_turnbased","average duration":"average_duration_min","time spent":"time_spent_hr","time spent premium":"premium_time_spent_hr"};
+ const headers=table.shift().map(x=>{const h=clean(x).toLowerCase().replace(/^\uFEFF/,"");return aliases[h]||h});
+ if(!headers.includes("month")&&headers.includes("game")){
+  const month=$("rawImportMonth").value;
+  if(!monthValid(month))throw Error("Select the source month before importing a single-month CSV.");
+  headers.push("month");for(const cells of table)cells.push(month);
+ }
  for(const needed of ["month","game"])if(!headers.includes(needed))throw Error("Missing required CSV column: "+needed);
  if(!headers.some(x=>["played_total","played_realtime","played_turnbased","time_spent_hr"].includes(x)))throw Error("Not a BGA audience export: playback/time columns are missing.");
  let skipped=0,duplicates=0;
@@ -684,8 +692,9 @@ function render(){
  const rows=selectedRows(),months=periodsSelected();
  $("filterStatus").textContent=int(rows.length)+" rows · "+byGame(rows).length+" games";
  document.querySelectorAll(".tab[data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===state.view));
- for(const name of ["overview","monthly","games","matrix","compare"])$("tab-"+name).hidden=name!==state.view;
- if(state.view==="overview")renderOverview(rows,months);
+ for(const name of ["raw","overview","monthly","games","matrix","compare"])$("tab-"+name).hidden=name!==state.view;
+ if(state.view==="raw")renderRaw();
+ else if(state.view==="overview")renderOverview(rows,months);
  else if(state.view==="monthly")renderMonthly(rows,months);
  else if(state.view==="games")renderGames(rows);
  else if(state.view==="matrix")renderMatrix(rows,months);
@@ -735,7 +744,8 @@ function saveRows(rows,deleteMonths=[]){
 async function importCsv(textValue,replaceMonths=false){
  try{
   const parsed=parseCsv(textValue);
-  const imported=parsed.rows,months=[...new Set(imported.map(r=>r.month))];
+  const known=new Map();for(const old of state.rows){if(!old.game_id)continue;const name=old.game.toLowerCase().replace(/\s+/g," ").trim();if(!known.has(name))known.set(name,old);else if(known.get(name)?.game_id!==old.game_id)known.set(name,null)}
+  const imported=parsed.rows.map(row=>{const match=known.get(row.game.toLowerCase().replace(/\s+/g," ").trim());if(!row.game_id&&match){row.game_id=match.game_id;row.game_url=row.game_url||match.game_url;row.key=rowKey(row)}return row}),months=[...new Set(imported.map(r=>r.month))];
   const map=new Map((replaceMonths?state.rows.filter(r=>!months.includes(r.month)):state.rows).map(r=>[r.key,r]));
   let added=0,updated=0;
   for(const row of imported){
@@ -791,7 +801,52 @@ async function copyExtractor(){
   }
  }catch(e){alertBox(e.message,"error")}
 }
+
+let rawMonth="",rawSort="premium_audience_share_pct",rawDirection=-1;
+const rawColumns=[["game","Game"],["audience_share_pct","Audience %"],["premium_audience_share_pct","Premium audience %"],["played_realtime","Real-time"],["played_turnbased","Turn-based"],["played_total","Total plays"],["average_duration_min","Avg min"],["time_spent_hr","Hours"],["premium_time_spent_hr","Premium hours"],["model","Model"],["allocated","Allocated revenue"],["standard","Publisher 33%"],["funded","Publisher 50%"],["developer","Developer scenario"]];
+let payoutSettings={};
+try{payoutSettings=JSON.parse(localStorage.getItem("bga-audience-payout-v1")||"{}")||{}}catch{}
+function setupRaw(){
+ const tab=document.createElement("button");tab.className="tab";tab.dataset.tab="raw";tab.textContent="Raw data & payouts";document.querySelector(".tabs").prepend(tab);
+ const panel=document.createElement("section");panel.id="tab-raw";panel.className="card pad";
+ panel.innerHTML='<div class="section-head"><div><h2>Monthly raw data & payout estimates</h2><p>One calendar month at a time. Global date range does not restrict this view; game search still applies.</p></div><div class="game-tools"><button class="btn" id="rawPrev" aria-label="Previous month">←</button><select class="input" id="rawMonth" aria-label="Month"></select><button class="btn" id="rawNext" aria-label="Next month">→</button></div></div><div class="filterbar"><div class="field"><label for="rawPool">Monthly premium revenue pool (USD)</label><input class="input" id="rawPool" type="number" min="0" step="any" placeholder="Enter pool"></div><div class="field"><label for="rawDev">Developer share of publisher payout (%)</label><input class="input" id="rawDev" type="number" min="0" max="100" step="any" placeholder="Optional"></div><div class="field"><label for="rawSplit">Developer scenario publisher split</label><select class="input" id="rawSplit"><option value="33">33% standard</option><option value="50">50% funded</option></select></div></div><p class="info">Estimates = monthly distributable premium revenue × BGA premium audience share ÷ 100. Publisher scenarios use 33% or 50% of allocated revenue; developer share is an optional contractual scenario, not a confirmed BGA royalty. Not actual payouts. Eligibility, exclusions, deductions, thresholds and payment timing are unverified. All rows are hypothetical, regardless of model. Blank inputs produce no estimate. Displayed shares and abbreviated hours may be rounded.</p><div id="rawSummary" class="info"></div><div class="table-scroll" style="max-height:72vh"><table class="table"><thead><tr id="rawHead"></tr></thead><tbody id="rawRows"></tbody></table></div>';
+ $("tab-overview").before(panel);
+ const field=document.createElement("div");field.className="field";field.innerHTML='<label for="rawImportMonth">Source month (required only for CSV without month)</label><input class="input" id="rawImportMonth" type="month">';
+ $("importText").before(field);
+ $("importDialog").querySelector(".modal-note").textContent="Import the existing exporter format or the nine-column BGA table CSV. Select the actual source month for a single-month CSV. Quoted commas are supported.";
+ $("rawMonth").onchange=e=>{rawMonth=e.target.value;renderRaw()};
+ for(const [id,offset] of [["rawPrev",-1],["rawNext",1]])$(id).onclick=()=>{rawMonth=monthShift(rawMonth,offset);renderRaw()};
+ for(const id of ["rawPool","rawDev","rawSplit"])$(id).oninput=()=>{
+  payoutSettings[rawMonth]={pool:$("rawPool").value,dev:$("rawDev").value,split:$("rawSplit").value};
+  try{localStorage.setItem("bga-audience-payout-v1",JSON.stringify(payoutSettings))}catch{}
+  renderRaw(false);
+ };
+ $("rawHead").onclick=e=>{const b=e.target.closest("[data-raw-sort]");if(!b)return;const k=b.dataset.rawSort;rawDirection=rawSort===k?-rawDirection:k==="game"||k==="model"?1:-1;rawSort=k;renderRaw(false)};
+}
+function renderRaw(sync=true){
+ const all=allMonths(state.rows);if(!all.length)return;
+ if(!rawMonth||rawMonth<all[0]||rawMonth>all[all.length-1])rawMonth=all[all.length-1];
+ const months=monthRange(all[0],all[all.length-1]);
+ $("rawMonth").innerHTML=months.map(m=>'<option value="'+esc(m)+'">'+esc(monthLabel(m)+(all.includes(m)?"":" (not imported)"))+'</option>').join("");
+ $("rawMonth").value=rawMonth;$("rawPrev").disabled=rawMonth===months[0];$("rawNext").disabled=rawMonth===months[months.length-1];
+ const settings=payoutSettings[rawMonth]||{};
+ if(sync){$("rawPool").value=settings.pool??"";$("rawDev").value=settings.dev??"";$("rawSplit").value=settings.split||"33"}
+ const valid=(v,max=Infinity)=>v!==""&&Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=max?Number(v):null;
+ const pool=valid($("rawPool").value),dev=valid($("rawDev").value,100),split=Number($("rawSplit").value)/100;
+ const full=state.rows.filter(r=>r.month===rawMonth);
+ const rows=full.filter(r=>!state.search||(r.game+" "+r.game_id).toLowerCase().includes(state.search)).map(r=>{
+  const allocated=pool!==null&&isNumber(r.premium_audience_share_pct)?pool*r.premium_audience_share_pct/100:null;
+  return {...r,allocated,standard:allocated===null?null:allocated*.33,funded:allocated===null?null:allocated*.5,developer:allocated===null||dev===null?null:allocated*split*dev/100};
+ });
+ const money=v=>isNumber(v)?new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(v):"—";
+ $("rawSummary").textContent=monthLabel(rawMonth)+" · "+rows.length+" of "+full.length+" games · imported premium audience coverage "+percent(sum(full,"premium_audience_share_pct"))+" · shown allocated "+money(sum(rows,"allocated"))+" · publisher 33% "+money(sum(rows,"standard"))+" · publisher 50% "+money(sum(rows,"funded"));
+ rows.sort((a,b)=>{const x=a[rawSort],y=b[rawSort];if(x==null)return y==null?0:1;if(y==null)return -1;return rawDirection*(typeof x==="number"&&typeof y==="number"?x-y:String(x).localeCompare(String(y)))});
+ $("rawHead").innerHTML=rawColumns.map(([k,l])=>'<th class="'+(k==="game"?"":"num")+'"><button class="sort-btn" data-raw-sort="'+k+'">'+esc(l)+(rawSort===k?(rawDirection===1?" ↑":" ↓"):"")+'</button></th>').join("");
+ $("rawRows").innerHTML=rows.map(r=>'<tr>'+rawColumns.map(([k])=>'<td class="'+(k==="game"?"game-col":"num")+'">'+esc(k==="game"||k==="model"?r[k]:["allocated","standard","funded","developer"].includes(k)?money(r[k]):k.endsWith("_pct")?percent(r[k]):dec(r[k]))+'</td>').join("")+'</tr>').join("")||'<tr><td colspan="14">No records for this month or search.</td></tr>';
+}
+
 function bind(){
+ setupRaw();
  $("loadCollection").onclick=()=>loadCollection(true);
  $("collectionUser").addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();loadCollection(false)}});
  $("collectionUser").addEventListener("change",()=>loadCollection(false));
