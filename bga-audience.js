@@ -810,7 +810,17 @@ function setupRaw(){
  const tab=document.createElement("button");tab.className="tab";tab.dataset.tab="raw";tab.textContent="Raw data & payouts";document.querySelector(".tabs").prepend(tab);
  const panel=document.createElement("section");panel.id="tab-raw";panel.className="card pad";
  panel.innerHTML='<div class="section-head"><div><h2>Monthly raw data & payout estimates</h2><p>One calendar month at a time. Global date range does not restrict this view; game search still applies.</p></div><div class="game-tools"><button class="btn" id="rawPrev" aria-label="Previous month">←</button><select class="input" id="rawMonth" aria-label="Month"></select><button class="btn" id="rawNext" aria-label="Next month">→</button></div></div><div class="filterbar"><div class="field"><label for="rawPool">Monthly premium revenue pool (USD)</label><input class="input" id="rawPool" type="number" min="0" step="any" placeholder="Enter pool"></div><div class="field"><label for="rawDev">Developer share of publisher payout (%)</label><input class="input" id="rawDev" type="number" min="0" max="100" step="any" placeholder="Optional"></div><div class="field"><label for="rawSplit">Developer scenario publisher split</label><select class="input" id="rawSplit"><option value="33">33% standard</option><option value="50">50% funded</option></select></div></div><p class="info">Estimates = monthly distributable premium revenue × BGA premium audience share ÷ 100. Publisher scenarios use 33% or 50% of allocated revenue; developer share is an optional contractual scenario, not a confirmed BGA royalty. Not actual payouts. Eligibility, exclusions, deductions, thresholds and payment timing are unverified. All rows are hypothetical, regardless of model. Blank inputs produce no estimate. Displayed shares and abbreviated hours may be rounded.</p><div id="rawSummary" class="info"></div><div class="table-scroll" style="max-height:72vh"><table class="table"><thead><tr id="rawHead"></tr></thead><tbody id="rawRows"></tbody></table></div>';
+ const presets=document.createElement("div");presets.className="card pad";presets.style.marginBottom="12px";
+ presets.innerHTML='<div class="section-head"><div><h3>Apply estimated monthly revenue (USD)</h3><p>Scenario estimates, not BGA-reported royalties. Uses the selected month\'s Premium hours, independent of game search.</p></div></div><div class="game-tools"><button class="btn" id="estimateLow">Conservative</button><button class="btn primary" id="estimateBase">Base estimate</button><button class="btn" id="estimateHigh">High estimate</button><button class="btn" id="estimateFinancial">FY2025 revenue anchor</button></div><p class="info" id="estimateDetail"></p><p class="info">Activity scenarios: total Premium hours ÷ assumed monthly hours per member × paid-member fraction × blended US subscription price × eligible revenue fraction. Low: 20h, 85%, 90% annual, 80% eligible. Base: 12h, 95%, 85% annual, 90% eligible. High: 8h, 98%, 75% annual, 95% eligible. US annual price $30 before June 2023, $36 through June 2025, $42 thereafter; monthly $5 assumed. Historical pricing is approximate. FY2025 company revenue anchor: approximately $11.56M using illustrative conversion, 85% eligible; not monthly verified revenue. <a href="https://forum.boardgamearena.com/viewtopic.php?p=215419" target="_blank" rel="noopener">Pricing source</a> · <a href="https://entreprises.lefigaro.fr/ad2g-studio-78/entreprise-803287150" target="_blank" rel="noopener">Financial source</a>.</p>';
+ panel.querySelector(".filterbar").before(presets);
  $("tab-overview").before(panel);
+ for(const [id,key] of [["estimateLow","low"],["estimateBase","base"],["estimateHigh","high"],["estimateFinancial","financial"]])$(id).onclick=()=>{
+  const model=estimatePool(rawMonth,key);if(!model)return;
+  $("rawPool").value=Math.round(model.pool);$("rawDev").value="50";$("rawSplit").value="33";
+  payoutSettings[rawMonth]={pool:$("rawPool").value,dev:"50",split:"33",scenario:key};
+  try{localStorage.setItem("bga-audience-payout-v1",JSON.stringify(payoutSettings))}catch{}
+  renderRaw(false);
+ };
  const field=document.createElement("div");field.className="field";field.innerHTML='<label for="rawImportMonth">Source month (required only for CSV without month)</label><input class="input" id="rawImportMonth" type="month">';
  $("importText").before(field);
  $("importDialog").querySelector(".modal-note").textContent="Import the existing exporter format or the nine-column BGA table CSV. Select the actual source month for a single-month CSV. Quoted commas are supported.";
@@ -823,6 +833,17 @@ function setupRaw(){
  };
  $("rawHead").onclick=e=>{const b=e.target.closest("[data-raw-sort]");if(!b)return;const k=b.dataset.rawSort;rawDirection=rawSort===k?-rawDirection:k==="game"||k==="model"?1:-1;rawSort=k;renderRaw(false)};
 }
+function estimatePool(month,key){
+ if(key==="financial")return {pool:10704617*1.08/12*.85,summary:"FY2025 historical revenue anchor; 85% assumed eligible"};
+ const candidates=state.rows.filter(r=>r.month===month&&isNumber(r.premium_audience_share_pct)&&r.premium_audience_share_pct>=.5&&isNumber(r.premium_time_spent_hr)&&r.premium_time_spent_hr>0).map(r=>r.premium_time_spent_hr*100/r.premium_audience_share_pct).sort((a,b)=>a-b);
+ if(!candidates.length)return null;
+ const mid=Math.floor(candidates.length/2),hours=candidates.length%2?candidates[mid]:(candidates[mid-1]+candidates[mid])/2;
+ const [play,paid,annual,eligible]=({low:[20,.85,.9,.8],base:[12,.95,.85,.9],high:[8,.98,.75,.95]})[key];
+ const annualPrice=month<"2023-06"?30:month<"2025-07"?36:42;
+ const price=annual*annualPrice/12+(1-annual)*5;
+ const subscribers=hours/play*paid;
+ return {pool:subscribers*price*eligible,summary:"Estimated "+int(hours)+" platform Premium hours (median from "+candidates.length+" games); "+int(subscribers)+" active paying members; $"+price.toFixed(2)+" blended monthly price; "+Math.round(eligible*100)+"% eligible"};
+}
 function renderRaw(sync=true){
  const all=allMonths(state.rows);if(!all.length)return;
  if(!rawMonth||rawMonth<all[0]||rawMonth>all[all.length-1])rawMonth=all[all.length-1];
@@ -830,6 +851,11 @@ function renderRaw(sync=true){
  $("rawMonth").innerHTML=months.map(m=>'<option value="'+esc(m)+'">'+esc(monthLabel(m)+(all.includes(m)?"":" (not imported)"))+'</option>').join("");
  $("rawMonth").value=rawMonth;$("rawPrev").disabled=rawMonth===months[0];$("rawNext").disabled=rawMonth===months[months.length-1];
  const settings=payoutSettings[rawMonth]||{};
+ const scenario=settings.scenario;
+ const estimates=["low","base","high","financial"].map(k=>[k,estimatePool(rawMonth,k)]);
+ const dollars=v=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:0}).format(v);
+ for(const [k,m] of estimates){const id={low:"estimateLow",base:"estimateBase",high:"estimateHigh",financial:"estimateFinancial"}[k];$(id).disabled=!m;$(id).textContent=({low:"Conservative",base:"Base estimate",high:"High estimate",financial:"FY2025 anchor"})[k]+(m?" · "+dollars(m.pool):"");}
+ $("estimateDetail").textContent=scenario&&estimatePool(rawMonth,scenario)? "Applied "+scenario+": "+estimatePool(rawMonth,scenario).summary+". Developer scenario defaults to 50% of publisher payout, editable; no universal developer agreement.":"Select an estimate to populate the month\u2019s revenue pool and optional developer scenario. Manual inputs remain editable.";
  if(sync){$("rawPool").value=settings.pool??"";$("rawDev").value=settings.dev??"";$("rawSplit").value=settings.split||"33"}
  const valid=(v,max=Infinity)=>v!==""&&Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=max?Number(v):null;
  const pool=valid($("rawPool").value),dev=valid($("rawDev").value,100),split=Number($("rawSplit").value)/100;
