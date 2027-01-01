@@ -46,6 +46,14 @@ input,select{width:100%;min-height:50px;background:#222d36;color:var(--ink);bord
 #generate{min-height:55px}
 .form-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .form-actions button{font-size:.78rem;padding:8px 12px;min-height:42px}
+.source-selector{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:4px;background:#111b2266;border:1px solid var(--line);border-radius:15px}
+.source-selector button{min-width:0;min-height:44px;padding:7px 4px;line-height:1.2;font-size:.85rem;flex-direction:column;gap:2px;border-color:transparent;border-radius:10px;background:transparent}
+.source-selector button[aria-pressed="true"]{background:var(--accent);color:#20252a;border-color:transparent}
+.source-selector button small{font-weight:650;font-size:.7rem;line-height:1.25}
+.viewer-tools{width:100%;max-width:1100px;margin:0 auto;min-width:0}
+.viewer-tools .source-selector{max-width:410px;margin:0 auto 4px}
+@media(max-width:759px){.viewer-tools .source-selector{margin-inline:12px;max-width:none}}
+@media(max-height:600px){.viewer-tools .source-selector button{min-height:38px;padding-block:4px}}
 .notice{padding:13px 15px;border:1px solid #d6a29b65;border-radius:12px;background:#d6a29b12;line-height:1.5;overflow-wrap:anywhere}
 #loading{max-width:460px;padding:60px 24px;margin:auto;text-align:center}
 .loading-mark{height:55px;width:55px;margin:0 auto 30px;border:4px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
@@ -145,6 +153,7 @@ input,select{width:100%;min-height:50px;background:#222d36;color:var(--ink);bord
 <div><label for="username">BGG username</label><input id="username" name="username" value="sportomax" required autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="100"></div>
 <div><label for="year">Year</label><select id="year" name="year"></select></div>
 </div>
+<div><label id="sourceLabel">Include plays</label><div class="source-selector" id="setupSource" role="group" aria-labelledby="sourceLabel"></div><p class="small muted" style="margin:7px 0 0">BGA = Board Game Arena location. IRL = every other location, including blank locations.</p></div>
 <p class="small muted" id="setupNote">Uses your publicly logged BoardGameGeek plays. No login required.</p>
 <button id="generate" class="primary" type="submit">Unwrap my year <span aria-hidden="true">→</span></button>
 <div class="form-actions"><button type="button" id="forceRefresh" class="subtle">Fetch fresh data</button><button id="clearCache" type="button" class="subtle">Clear saved reports</button></div>
@@ -162,7 +171,7 @@ input,select{width:100%;min-height:50px;background:#222d36;color:var(--ink);bord
 <a class="brand" href="home.html"><span class="brand-mark" aria-hidden="true">◆</span><span id="viewerLabel">YEAR WRAPPED</span></a>
 <div class="top-actions"><button id="chaptersButton" aria-haspopup="dialog" type="button">Chapters</button><button id="change" type="button">Change year</button></div>
 </header>
-<nav id="progress" class="story-progress" aria-label="Story progress"></nav>
+<div class="viewer-tools"><div class="source-selector" id="viewerSource" role="group" aria-label="Filter plays by source"></div><nav id="progress" class="story-progress" aria-label="Story progress"></nav></div>
 <div class="viewer-body">
 <aside class="chapter-panel" aria-label="Chapters"><h2>Your story</h2><div id="desktopChapters" class="chapter-list"></div><p id="sourceStatus" class="small muted" style="margin-top:14px"></p></aside>
 <section id="story" tabindex="0" aria-label="Year Wrapped chapter"><div id="storyInner" class="story-inner"></div></section>
@@ -184,7 +193,41 @@ const compact=n=>n>=1000?new Intl.NumberFormat('en-US',{notation:'compact',maxim
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dateLabel=s=>new Date(s+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
 const qs=new URLSearchParams(location.search);
-let active=null, report=null, chapters=[], index=0, metadata={}, compare=null, compareJob=null, gameLimit=25, query='';
+let active=null, report=null, chapters=[], index=0, metadata={}, compare=null, compareJob=null, gameLimit=25, query='', source='all', lastFullChapter=0, artQueue=Promise.resolve();
+const sourceOptions=[{id:'all',label:'All',name:'All plays'},{id:'bga',label:'BGA',name:'Board Game Arena'},{id:'irl',label:'IRL',name:'In-person (IRL)'}];
+function validSource(value){return sourceOptions.some(option=>option.id===value)?value:'all'}
+function sourceName(value=source){return sourceOptions.find(option=>option.id===validSource(value)).name}
+function isBGA(location){
+  const key=String(location??'').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g,'');
+  return ['bga','boardgamearena','boardgamearenabga','bgaboardgamearena','boardgamearenacom','wwwboardgamearenacom','httpboardgamearenacom','httpwwwboardgamearenacom','httpsboardgamearenacom','httpswwwboardgamearenacom'].includes(key);
+}
+function filterRows(rows,value=source){return value==='all'?rows:rows.filter(row=>isBGA(row.location)===(value==='bga'))}
+function sourceCounts(rows){let bga=0,irl=0;for(const row of rows){if(isBGA(row.location))bga+=row.quantity;else irl+=row.quantity}return {all:bga+irl,bga,irl}}
+function renderSourceControls(){
+  for(const id of ['setupSource','viewerSource']){
+    const target=$(id);if(!target)continue;
+    const counts=id==='viewerSource'?report?.sourceCounts:null;
+    target.innerHTML=sourceOptions.map(option=>'<button type="button" data-play-source="'+option.id+'" aria-pressed="'+(option.id===source)+'" aria-label="'+esc(option.name+(counts?' · '+fmt(counts[option.id])+' plays':''))+'">'+option.label+(counts?'<small>'+fmt(counts[option.id])+' plays</small>':'')+'</button>').join('');
+  }
+}
+function queueArt(force=false){
+  const owner=report,job=active;if(!owner||!job||!owner.stats.total)return;
+  const games=owner.stats.ranked.slice(0,TOP_LIMIT);
+  artQueue=artQueue.catch(()=>{}).then(()=>{if(report===owner&&!job.signal.aborted)return enrich(games,job.signal,force)});
+}
+function changeSource(value){
+  const next=validSource(value);if(next===source)return;
+  if(report?.stats.total)lastFullChapter=index;
+  source=next;
+  if(!report){renderSourceControls();$('setupSource').querySelector('[data-play-source="'+source+'"]')?.focus({preventScroll:true});return}
+  report.stats=analyze(filterRows(report.rows),report.year);query='';gameLimit=25;
+  save('preferences',{username:report.username,year:report.year,source});
+  renderSourceControls();chapters=buildChapters();buildNavigation();
+  showChapter(report.stats.total?Math.min(lastFullChapter,chapters.length-1):0);
+  // Focus stays on the newly rendered source control when changing via keyboard.
+  $('viewerSource').querySelector('[data-play-source="'+source+'"]')?.focus({preventScroll:true});
+  queueArt();
+}
 const memory=new Map();
 function stored(key){try{return JSON.parse(localStorage.getItem(NS+key)||'null')}catch{return null}}
 function save(key,value){try{localStorage.setItem(NS+key,JSON.stringify(value));return true}catch{return false}}
@@ -342,18 +385,19 @@ function horizontal(items){const max=Math.max(1,...items.map(i=>i.count));return
 function monthlyChart(months){const max=Math.max(1,...months);return '<div class="chart" role="group" aria-label="Plays by month">'+months.map((n,i)=>'<div class="chart-col" aria-label="'+monthNames[i]+': '+fmt(n)+' plays"><div class="chart-bar-area"><div class="chart-bar'+(n===max?' best':'')+'" style="height:'+Math.max(n/max*100,n?2:0)+'%"><span class="chart-value">'+compact(n)+'</span></div></div><div class="chart-label">'+monthNames[i].slice(0,3)+'</div></div>').join('')+'</div>'}
 function buildChapters(){
   const s=report.stats,top=s.ranked[0],topFive=s.ranked.slice(0,5),rankedTotal=topFive.reduce((a,g)=>a+g.count,0);
+  if(!s.total)return [{name:'No plays',tone:'sand',render:()=>head(sourceName(),'No '+(source==='bga'?'BGA':'IRL')+' plays recorded.')+copy('Choose another source above to see your other plays for '+s.year+'.')+metrics([fmt(report.sourceCounts.bga),'BGA plays'],[fmt(report.sourceCounts.irl),'IRL plays'])}];
   return [
-    {name:'Your year',tone:'sand',render:()=>'<p class="story-kicker">Board Game Lab · '+esc(report.username)+'</p>'+hero(s.year,'Your year in board games')+copy('From '+dateLabel(s.first)+' to '+dateLabel(s.last)+', here’s the story behind your logged plays.')+metrics([fmt(s.total),'Total plays'],[fmt(s.ranked.length),'Different games'])},
+    {name:'Your year',tone:'sand',render:()=>'<p class="story-kicker">Board Game Lab · '+esc(report.username)+' · '+esc(sourceName())+'</p>'+hero(s.year,'Your year in board games')+copy('From '+dateLabel(s.first)+' to '+dateLabel(s.last)+', here’s the story behind your logged plays.')+metrics([fmt(s.total),'Total plays'],[fmt(s.ranked.length),'Different games'])+(source==='all'?metrics([fmt(report.sourceCounts.bga),'BGA plays'],[fmt(report.sourceCounts.irl),'IRL plays']):'')},
     {name:'The big numbers',tone:'blue',render:()=>head('The big numbers','You made time to play.')+hero(fmt(s.total),'Total plays')+metrics([fmt(s.ranked.length),'Unique games'],[fmt(s.days),'Gaming days'],[(s.total/s.days).toFixed(1),'Plays per active day'],[fmt(s.records),'Logged play entries'])},
-    {name:'Your favorite',tone:'sand',render:()=>head('Most played',top.name)+cover(top,true)+hero(fmt(top.count),'Plays')+copy(pct(top.count/s.total)+' of all your plays this year.')+'<a class="link-button" href="https://boardgamegeek.com/boardgame/'+esc(top.id)+'" target="_blank" rel="noopener noreferrer">View on BGG ↗</a>'},
-    {name:'Top games',tone:'rose',render:()=>head('Your top five','The heavy hitters.')+'<div class="game-list">'+topFive.map((g,i)=>gameRow(g,i)).join('')+'</div>'+copy('Your top five accounted for '+pct(rankedTotal/s.total)+' of all plays.')},
+    {name:'Your favorite',tone:'sand',render:()=>head('Most played',top.name)+cover(top,true)+hero(fmt(top.count),'Plays')+copy(pct(top.count/s.total)+' of your selected plays this year.')+'<a class="link-button" href="https://boardgamegeek.com/boardgame/'+esc(top.id)+'" target="_blank" rel="noopener noreferrer">View on BGG ↗</a>'},
+    {name:'Top games',tone:'rose',render:()=>head('Your top five','The heavy hitters.')+'<div class="game-list">'+topFive.map((g,i)=>gameRow(g,i)).join('')+'</div>'+copy('Your top five accounted for '+pct(rankedTotal/s.total)+' of your selected plays.')},
     {name:'Your monthly rhythm',tone:'blue',render:()=>head('Monthly recap',monthNames[s.bestMonth]+' was your busiest month.')+hero(fmt(s.months[s.bestMonth]),'Plays in '+monthNames[s.bestMonth])+monthlyChart(s.months)+copy('You played in '+s.months.filter(Boolean).length+' of the 12 months.')},
     {name:'Gaming habits',tone:'sage',render:()=>head('Your rhythm',weekdays[s.bestWeekday]+' was your most-played day of the week.')+horizontal([1,2,3,4,5,6,0].map(i=>({name:weekdays[i],count:s.week[i]})))+metrics([fmt(s.streak)+(s.streak===1?' day':' days'),'Longest consecutive-day streak'],[fmt(s.bestDay[1]),'Most plays in a day · '+dateLabel(s.bestDay[0])])},
     {name:'Depth & discovery',tone:'sage',render:()=>head('How you played','Variety meets replayability.')+metrics([fmt(s.one),'Games played once'],[fmt(s.ranked.length-s.one),'Games played more than once'],[fmt(s.ten),'Games with 10+ plays'],[fmt(s.h),'H-index'])+copy('Your H-index of '+s.h+' means you played at least '+s.h+' different games at least '+s.h+' times each.')},
-    {name:'At the table',tone:'rose',render:()=>head('Where & when','Game nights in numbers.')+metrics([fmt(s.places.length),'Recorded locations'],[s.withLength?fmt(Math.round(s.loggedMinutes/60*10)/10)+' h':'—','Logged play-entry duration'])+(s.places.length?horizontal(s.places.slice(0,5)):copy('No locations were recorded in your plays.'))+'<p class="footnote">Location supplied for '+fmt(s.withPlace)+' of '+fmt(s.total)+' plays. Duration sums reported minutes for '+fmt(s.withLength)+' of '+fmt(s.records)+' entries; missing times are excluded.</p>'},
+    {name:'At the table',tone:'rose',render:()=>head('Where & when','Game nights in numbers.')+metrics([fmt(s.places.length),'Recorded locations'],[s.withLength?fmt(Math.round(s.loggedMinutes/60*10)/10)+' h':'—','Logged play-entry duration'])+(s.places.length?horizontal(s.places.slice(0,5)):copy('No locations were recorded in your plays.'))+'<p class="footnote">Location supplied for '+fmt(s.withPlace)+' of '+fmt(s.total)+' plays. BGA matches Board Game Arena or BGA; all other locations count as IRL. Duration sums reported minutes for '+fmt(s.withLength)+' of '+fmt(s.records)+' entries; missing times are excluded.</p>'},
     {name:'Year-over-year',tone:'blue',render:()=>head('Compare years','How did '+s.year+' stack up?')+copy('Load '+(s.year-1)+' on demand to compare the same metrics without slowing down your original recap.')+'<div id="comparePanel" class="compare-panel"></div>'},
     {name:'All games',tone:'sage',render:()=>head('Your library',fmt(s.ranked.length)+' games played.')+'<div class="search-row"><label for="searchGames">Find a game</label><input id="searchGames" type="search" placeholder="Search games" value="'+esc(query)+'"></div><div id="gamesList"></div><button id="moreGames" type="button">Show more</button>'},
-    {name:'Your share card',tone:'sand',render:()=>'<p class="story-kicker">That’s a wrap · '+esc(report.username)+'</p><h2 class="story-title summary-title">'+s.year+' in board games.</h2>'+metrics([fmt(s.total),'Plays'],[fmt(s.ranked.length),'Games'],[fmt(s.days),'Gaming days'],[fmt(s.streak),'Day streak'])+copy('Most played: '+top.name+' · '+fmt(top.count)+' plays')+'<div class="story-actions"><button class="primary" id="shareReport" type="button">Share recap</button><button id="saveImage" type="button">Save image</button></div><div class="story-actions"><button id="downloadCsv" type="button">Export game stats</button><button id="startAgain" type="button">Choose another year</button></div><p class="footnote">Source: BoardGameGeek logged plays · '+esc(new Date(report.time).toLocaleString())+(report.cached?' · saved report':'')+'</p><p id="shareStatus" class="small muted" role="status"></p>'}
+    {name:'Your share card',tone:'sand',render:()=>'<p class="story-kicker">That’s a wrap · '+esc(report.username)+' · '+esc(sourceName())+'</p><h2 class="story-title summary-title">'+s.year+' in board games.</h2>'+metrics([fmt(s.total),'Plays'],[fmt(s.ranked.length),'Games'],[fmt(s.days),'Gaming days'],[fmt(s.streak),'Day streak'])+copy('Most played: '+top.name+' · '+fmt(top.count)+' plays')+'<div class="story-actions"><button class="primary" id="shareReport" type="button">Share recap</button><button id="saveImage" type="button">Save image</button></div><div class="story-actions"><button id="downloadCsv" type="button">Export game stats</button><button id="startAgain" type="button">Choose another year</button></div><p class="footnote">Source: BoardGameGeek logged plays · '+esc(new Date(report.time).toLocaleString())+(report.cached?' · saved report':'')+'</p><p id="shareStatus" class="small muted" role="status"></p>'}
   ];
 }
 function updateCompare(){
@@ -361,11 +405,11 @@ function updateCompare(){
   if(compare?.loading){panel.innerHTML='<p class="small" role="status">'+esc(compare.message||'Loading previous year…')+'</p>';return}
   if(compare?.error){panel.innerHTML='<p class="small notice">'+esc(compare.error)+'</p><button id="compareButton">Retry comparison</button>';return}
   if(!compare){panel.innerHTML='<button id="compareButton" class="primary">Compare with '+(report.stats.year-1)+'</button>';return}
-  const s=report.stats,p=compare.stats;
+  const s=report.stats,p=analyze(filterRows(compare.rows),compare.year);
   const vals=[['Plays',p.total,s.total],['Games',p.ranked.length,s.ranked.length],['Gaming days',p.days,s.days],['H-index',p.h,s.h],['Longest streak',p.streak,s.streak]];
   const rows=vals.map(([name,prev,now])=>'<tr><td>'+name+'</td><td>'+fmt(prev)+'</td><td>'+fmt(now)+'</td><td>'+(now-prev>0?'+':'')+fmt(now-prev)+'</td></tr>').join('');
   const through=compare.through;
-  panel.innerHTML=(through?'<p class="footnote">Year-to-date comparison through '+esc(through)+' for both years.</p>':'')+'<table class="compare-table"><thead><tr><th>Metric</th><th>'+p.year+'</th><th>'+s.year+'</th><th>Change</th></tr></thead><tbody>'+rows+'</tbody></table><p class="footnote">'+(p.total===0?'No previous-year plays in this period.':p.total>0?esc((s.total-p.total>=0?'+':'')+Math.round((s.total-p.total)/p.total*100)+'% change in plays.'):'')+'</p>';
+  panel.innerHTML=(through?'<p class="footnote">Year-to-date comparison through '+esc(through)+' for both years.</p>':'')+'<table class="compare-table"><thead><tr><th>Metric</th><th>'+p.year+'</th><th>'+s.year+'</th><th>Change</th></tr></thead><tbody>'+rows+'</tbody></table><p class="footnote">'+(p.total===0?'No previous-year plays for this source in this period.':p.total>0?esc((s.total-p.total>=0?'+':'')+Math.round((s.total-p.total)/p.total*100)+'% change in plays.'):'')+'</p>';
 }
 async function compareYear(){
   if(!report||compareJob)return;
@@ -382,7 +426,7 @@ async function compareYear(){
       const cutoff=year+'-'+String(endMonth).padStart(2,'0')+'-'+String(Math.min(lastDay,today.getDate())).padStart(2,'0');
       rows=rows.filter(p=>p.date<=cutoff);
     }
-    compare={stats:analyze(rows,year),through};
+    compare={rows,year,through};
   }catch(err){if(report===owner&&!job.signal.aborted)compare={error:err.message||'Comparison unavailable.'}}
   finally{if(compareJob===job)compareJob=null;if(report===owner&&!job.signal.aborted)updateCompare()}
 }
@@ -411,7 +455,7 @@ function buildNavigation(){
 }
 function stage(name){$('setupHeader').hidden=name==='viewer';$('setup').hidden=name!=='setup';$('loading').hidden=name!=='loading';$('viewer').hidden=name!=='viewer';window.scrollTo(0,0)}
 function reset(){
-  active?.abort();compareJob?.abort();active=null;compareJob=null;compare=null;report=null;metadata={};query='';gameLimit=25;
+  active?.abort();compareJob?.abort();active=null;compareJob=null;compare=null;report=null;metadata={};query='';gameLimit=25;lastFullChapter=0;artQueue=Promise.resolve();renderSourceControls();
   if($('chapterDialog').open)$('chapterDialog').close();stage('setup');
 }
 async function generate(force=false){
@@ -423,23 +467,24 @@ async function generate(force=false){
     const data=await loadPlays(username,year,job.signal,loadStatus,force);
     if(job.signal.aborted||active!==job)return;
     if(!data.rows.length){stage('setup');setMessage('No plays found for '+username+' in '+year+'. Check your username, year, and BGG play visibility.');return}
-    report={username,stats:analyze(data.rows,year),time:data.time,cached:data.cached};
-    save('preferences',{username,year});
+    report={username,year,rows:data.rows,sourceCounts:sourceCounts(data.rows),stats:analyze(filterRows(data.rows),year),time:data.time,cached:data.cached};
+    lastFullChapter=0;renderSourceControls();
+    save('preferences',{username,year,source});
     $('viewerLabel').textContent=year+' WRAPPED';
     $('sourceStatus').textContent=(data.cached?'Saved report':'Fresh BGG data')+' · '+new Date(data.time).toLocaleString();
     chapters=buildChapters();buildNavigation();stage('viewer');showChapter(0,{focus:true});
     // This is optional and starts only after the complete report is visible.
-    enrich(report.stats.ranked.slice(0,TOP_LIMIT),job.signal,force);
+    queueArt(force);
   }catch(err){if(job.signal.aborted||active!==job)return;stage('setup');setMessage(err.message||'Unable to load your report. Try again.')}
 }
 function textSummary(){
-  const s=report.stats;return report.username+' · '+s.year+' Board Game Wrapped\n'+fmt(s.total)+' plays · '+fmt(s.ranked.length)+' games · '+fmt(s.days)+' gaming days\nMost played: '+s.ranked[0].name+' ('+fmt(s.ranked[0].count)+' plays)\nLongest streak: '+fmt(s.streak)+' days';
+  const s=report.stats;return report.username+' · '+s.year+' Board Game Wrapped · '+sourceName()+'\n'+fmt(s.total)+' plays · '+fmt(s.ranked.length)+' games · '+fmt(s.days)+' gaming days\nMost played: '+s.ranked[0].name+' ('+fmt(s.ranked[0].count)+' plays)\nLongest streak: '+fmt(s.streak)+' days';
 }
 function download(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-function safeFilename(){return report.username.replace(/[^a-z0-9_-]/gi,'_')+'-'+report.stats.year}
+function safeFilename(){return report.username.replace(/[^a-z0-9_-]/gi,'_')+'-'+report.stats.year+'-'+source}
 function csvCell(value){const text=String(value);return '"'+(/^[=+@\-\t\r]/.test(text)?"'"+text:text).replace(/"/g,'""')+'"'}
 function exportCSV(){
-  const s=report.stats;const rows=[['Year','Rank','Game','BGG ID','Plays','Play entries'],...s.ranked.map((g,i)=>[s.year,i+1,g.name,g.id,g.count,g.records])];
+  const s=report.stats;const rows=[['Year','Play source','Rank','Game','BGG ID','Plays','Play entries'],...s.ranked.map((g,i)=>[s.year,sourceName(),i+1,g.name,g.id,g.count,g.records])];
   download(new Blob(['\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),safeFilename()+'-games.csv');
 }
 function canvasWrap(ctx,text,x,y,maxWidth,lineHeight,maxLines=3){
@@ -454,7 +499,7 @@ function imageCard(){
   ctx.textAlign='left';ctx.textBaseline='top';
   ctx.font='700 32px system-ui';ctx.fillText('BOARD GAME LAB',64,94);ctx.fillStyle='#f6f2e9';ctx.font='800 148px system-ui';ctx.fillText(String(s.year),58,160);
   ctx.font='800 64px system-ui';ctx.fillText('Year Wrapped',64,325);
-  ctx.font='500 33px system-ui';ctx.fillStyle='#c5d1d2';canvasWrap(ctx,report.username,64,407,952,40,1);
+  ctx.font='500 33px system-ui';ctx.fillStyle='#c5d1d2';canvasWrap(ctx,report.username+' · '+sourceName(),64,407,952,40,1);
   const data=[[fmt(s.total),'Total plays'],[fmt(s.ranked.length),'Different games'],[fmt(s.days),'Gaming days'],[fmt(s.streak),'Day streak']];
   for(let i=0;i<data.length;i++){const x=64+(i%2)*484,y=490+Math.floor(i/2)*190;ctx.fillStyle='#1c292f';ctx.fillRect(x,y,468,172);ctx.fillStyle='#e8be79';ctx.font='800 72px system-ui';ctx.fillText(data[i][0],x+22,y+18,424);ctx.fillStyle='#f6f2e9';ctx.font='500 30px system-ui';ctx.fillText(data[i][1],x+22,y+106)}
   ctx.fillStyle='#b9cbb0';ctx.font='700 29px system-ui';ctx.fillText('MOST PLAYED',64,900);ctx.fillStyle='#f6f2e9';ctx.font='800 50px system-ui';canvasWrap(ctx,s.ranked[0].name,64,949,950,57,3);
@@ -471,6 +516,7 @@ async function shareReport(){
   }catch(err){if(err.name!=='AbortError'&&$('shareStatus'))$('shareStatus').textContent='Sharing was unavailable. Use Save image or Export game stats instead.'}
 }
 const pick=stored('preferences')||{};
+source=validSource(qs.get('source')||pick.source);renderSourceControls();
 $('username').value=qs.get('username')||pick.username||'sportomax';
 for(let y=currentYear;y>=2000;y--){const option=document.createElement('option');option.value=y;option.textContent=y===currentYear?y+' (YTD)':y;$('year').appendChild(option)}
 const suggested=Number(qs.get('year')||pick.year||currentYear-1);$('year').value=String(suggested>=2000&&suggested<=currentYear?suggested:currentYear-1);
@@ -484,6 +530,7 @@ $('next').onclick=()=>{if(index===chapters.length-1){reset();setMessage('')}else
 $('chaptersButton').onclick=()=>$('chapterDialog').showModal();
 $('closeChapters').onclick=()=>$('chapterDialog').close();
 document.addEventListener('click',e=>{
+  const sourceButton=e.target.closest('[data-play-source]');if(sourceButton){changeSource(sourceButton.dataset.playSource);return}
   const btn=e.target.closest('[data-chapter]');
   if(btn){if($('chapterDialog').open)$('chapterDialog').close();showChapter(Number(btn.dataset.chapter),{focus:true});return}
   const id=e.target.closest('button')?.id;
